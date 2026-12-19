@@ -1,0 +1,17 @@
+[Unit]
+After=network.target
+
+[Service]
+User=www-data
+EnvironmentFile=-/etc/files-storage.env
+StateDirectory=files-storage
+ExecStart=/usr/bin/python3 /var/www/classicbox_site/tools/files-storage/files_service.py
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
