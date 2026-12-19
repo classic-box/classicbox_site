@@ -20,8 +20,9 @@ STATE_DIR = os.environ.get("STATE_DIRECTORY", "/var/lib/files-storage")
 FILES_DIR = os.path.join(STATE_DIR, "files")
 TMP_DIR = os.path.join(STATE_DIR, "tmp")
 UPLOAD_IPS = {ip.strip() for ip in os.environ.get("FILES_UPLOAD_IPS", "194.147.90.27").split(",") if ip.strip()}
-MAX_TTL = max(1, min(int(os.environ.get("FILES_MAX_TTL", "86400")), 86400))
-DEFAULT_TTL = max(1, min(int(os.environ.get("FILES_DEFAULT_TTL", str(MAX_TTL))), MAX_TTL))
+MIN_TTL = max(1, int(os.environ.get("FILES_MIN_TTL", "60")))
+MAX_TTL = max(MIN_TTL, min(int(os.environ.get("FILES_MAX_TTL", "86400")), 86400))
+DEFAULT_TTL = max(MIN_TTL, min(int(os.environ.get("FILES_DEFAULT_TTL", str(MAX_TTL))), MAX_TTL))
 MAX_TOTAL = int(os.environ.get("FILES_MAX_TOTAL", str(1024 ** 3)))
 MAX_FILE = int(os.environ.get("FILES_MAX_BYTES", str(20 * 1024 * 1024)))
 RATE_LIMIT = int(os.environ.get("FILES_RATE_LIMIT", "20"))
@@ -66,14 +67,9 @@ def clean_name(name, fallback):
 	return name or fallback
 
 def parse_ttl(value):
-	if value is None or value == "":
-		return DEFAULT_TTL, False
-	if value.lower() == "once":
-		return MAX_TTL, True
-	ttl = int(value)
-	if ttl <= 0:
-		raise ValueError("ttl must be positive")
-	return min(ttl, MAX_TTL), False
+	if not value:
+		return DEFAULT_TTL
+	return max(MIN_TTL, min(int(value), MAX_TTL))
 
 def rate_limited(ip):
 	now = time.time()
@@ -121,11 +117,11 @@ def new_id():
 		if not os.path.exists(meta_path(file_id)):
 			return file_id
 
-def store(data, name, ttl, once):
+def store(data, name, ttl):
 	file_id = new_id()
 	name = clean_name(name, file_id)
 	now = int(time.time())
-	meta = {"name": name, "size": len(data), "created": now, "expires": now + ttl, "once": once}
+	meta = {"name": name, "size": len(data), "created": now, "expires": now + ttl}
 	with storage_lock:
 		atomic_write(data_path(file_id), data, 0o644)
 		atomic_write(meta_path(file_id), json.dumps(meta).encode(), 0o644)
@@ -145,8 +141,6 @@ def take(file_id):
 		except OSError:
 			remove_file(file_id)
 			return None, None
-		if meta["once"]:
-			remove_file(file_id)
 		return meta, f
 
 def cleanup_loop():
@@ -219,9 +213,9 @@ class Handler(BaseHTTPRequestHandler):
 			return self.reply(403, {"error": "forbidden"})
 
 		try:
-			ttl, once = parse_ttl((params.get("ttl") or [""])[0].strip())
+			ttl = parse_ttl((params.get("ttl") or [""])[0].strip())
 		except ValueError:
-			return self.reply(400, {"error": "ttl must be seconds or once"})
+			return self.reply(400, {"error": "ttl must be seconds"})
 		name = (params.get("name") or [""])[0]
 
 		try:
@@ -238,12 +232,11 @@ class Handler(BaseHTTPRequestHandler):
 		if len(data) != length:
 			return self.reply(400, {"error": "incomplete body"})
 
-		file_id, meta = store(data, name, ttl, once)
+		file_id, meta = store(data, name, ttl)
 		self.reply(200, {
 			"url": f"{PUBLIC_URL}/{file_id}/{urllib.parse.quote(meta['name'])}",
 			"name": meta["name"],
 			"expires": meta["expires"],
-			"once": meta["once"],
 		})
 
 def main():
