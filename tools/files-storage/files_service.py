@@ -24,7 +24,7 @@ MIN_TTL = max(1, int(os.environ.get("FILES_MIN_TTL", "60")))
 MAX_TTL = max(MIN_TTL, min(int(os.environ.get("FILES_MAX_TTL", "86400")), 86400))
 DEFAULT_TTL = max(MIN_TTL, min(int(os.environ.get("FILES_DEFAULT_TTL", str(MAX_TTL))), MAX_TTL))
 MAX_TOTAL = int(os.environ.get("FILES_MAX_TOTAL", str(1024 ** 3)))
-MAX_FILE = int(os.environ.get("FILES_MAX_BYTES", str(20 * 1024 * 1024)))
+MAX_FILE = int(os.environ.get("FILES_MAX_BYTES", str(50 * 1024 * 1024)))
 RATE_LIMIT = int(os.environ.get("FILES_RATE_LIMIT", "20"))
 
 state_lock = threading.Lock()
@@ -117,13 +117,14 @@ def new_id():
 		if not os.path.exists(meta_path(file_id)):
 			return file_id
 
-def store(data, name, ttl):
+def store(tmp, size, name, ttl):
 	file_id = new_id()
 	name = clean_name(name, file_id)
 	now = int(time.time())
-	meta = {"name": name, "size": len(data), "created": now, "expires": now + ttl}
+	meta = {"name": name, "size": size, "created": now, "expires": now + ttl}
+	os.chmod(tmp, 0o644)
 	with storage_lock:
-		atomic_write(data_path(file_id), data, 0o644)
+		os.replace(tmp, data_path(file_id))
 		atomic_write(meta_path(file_id), json.dumps(meta).encode(), 0o644)
 	enforce_limits()
 	return file_id, meta
@@ -228,11 +229,23 @@ class Handler(BaseHTTPRequestHandler):
 		if length > MAX_FILE:
 			return self.reply(413, {"error": "file is too large"})
 
-		data = self.rfile.read(length)
-		if len(data) != length:
+		fd, tmp = tempfile.mkstemp(dir=TMP_DIR)
+		left = length
+		try:
+			with os.fdopen(fd, "wb") as f:
+				while left > 0:
+					chunk = self.rfile.read(min(left, 1024 * 1024))
+					if not chunk:
+						break
+					f.write(chunk)
+					left -= len(chunk)
+		except Exception:
+			left = length
+		if left:
+			remove(tmp)
 			return self.reply(400, {"error": "incomplete body"})
 
-		file_id, meta = store(data, name, ttl)
+		file_id, meta = store(tmp, length, name, ttl)
 		self.reply(200, {
 			"url": f"{PUBLIC_URL}/{file_id}/{urllib.parse.quote(meta['name'])}",
 			"name": meta["name"],
