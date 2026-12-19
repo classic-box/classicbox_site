@@ -13,9 +13,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HOST = os.environ.get("FILES_HOST", "127.0.0.1")
 PORT = int(os.environ.get("FILES_PORT", "8767"))
 PUBLIC_URL = os.environ.get("FILES_PUBLIC_URL", "https://classic-box.org/files").rstrip("/")
-ID_LENGTH = 16
+ID_LENGTH = 8
 ALPHABET = string.ascii_letters + string.digits
-ID_RE = re.compile("[A-Za-z0-9]{%d}" % ID_LENGTH)
+URL_RE = re.compile("([A-Za-z0-9]{%d})(\\.[A-Za-z0-9]{1,10})?" % ID_LENGTH)
 STATE_DIR = os.environ.get("STATE_DIRECTORY", "/var/lib/files-storage")
 FILES_DIR = os.path.join(STATE_DIR, "files")
 TMP_DIR = os.path.join(STATE_DIR, "tmp")
@@ -65,6 +65,10 @@ def clean_name(name, fallback):
 	name = re.sub(r"[^\w.\-]", "_", os.path.basename((name or "").replace("\\", "/")))
 	name = name.strip(".")[:100]
 	return name or fallback
+
+def url_ext(name):
+	ext = os.path.splitext(name)[1]
+	return ext if re.fullmatch(r"\.[A-Za-z0-9]{1,10}", ext) else ""
 
 def parse_ttl(value):
 	if not value:
@@ -169,11 +173,11 @@ class Handler(BaseHTTPRequestHandler):
 		self.wfile.write(body)
 
 	def do_GET(self):
-		parts = self.path.split("?", 1)[0].strip("/").split("/")
-		if len(parts) > 2 or not ID_RE.fullmatch(parts[0]):
+		match = URL_RE.fullmatch(self.path.split("?", 1)[0].strip("/"))
+		if not match:
 			return self.reply(404, {"error": "not found"})
 
-		meta, f = take(parts[0])
+		meta, f = take(match.group(1))
 		if not meta:
 			return self.reply(404, {"error": "not found"})
 
@@ -247,7 +251,7 @@ class Handler(BaseHTTPRequestHandler):
 
 		file_id, meta = store(tmp, length, name, ttl)
 		self.reply(200, {
-			"url": f"{PUBLIC_URL}/{file_id}/{urllib.parse.quote(meta['name'])}",
+			"url": f"{PUBLIC_URL}/{file_id}{url_ext(meta['name'])}",
 			"name": meta["name"],
 			"expires": meta["expires"],
 		})
